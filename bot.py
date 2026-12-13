@@ -58,10 +58,6 @@ HIGH_DEBT_LINES = (
     "План «само рассосётся» пошёл нахрен. Вот первое задание.",
     "Бардак знатный. Одно задание сегодня уже уменьшит эту кучу.",
 )
-REMINDER_EXAMPLES = {
-    "low": {"name": "Математика", "total": 10, "done": 9},
-    "high": {"name": "Математика", "total": 18, "done": 3},
-}
 ONE_TASK_LINES = (
     "Уже закрыл? Отметь, и уберу из списка.",
     "Закрываем этот предмет?",
@@ -480,33 +476,11 @@ class Bot:
         rows = [hours[:2], hours[2:]]
         if selected is not None:
             rows.append([button("Выключить", "reminders:off")])
-        rows.append([button("🧪 Проверить сейчас", "reminders:test", "primary")])
         rows.append([button("📚 К предметам", "list:0")])
         self.show(
             chat_id,
             f"🔔 Напоминания\n\n{status}\nВыбери время по Москве. Бот напишет, если есть долг.",
             rows,
-        )
-
-    def show_reminder_preview(self, chat_id, owner, variant, scenario="actual"):
-        if scenario == "actual":
-            items, _ = self.load_subjects(owner)
-            debts = [item for item in items if item["done"] < item["total"]]
-            if not debts:
-                scenario = "low"
-        if scenario in REMINDER_EXAMPLES:
-            item = REMINDER_EXAMPLES[scenario]
-            items = [item]
-        else:
-            item = min(debts, key=lambda subject: subject["total"] - subject["done"])
-        next_variant = (variant + 1) % len(REMINDER_LINES)
-        self.show(
-            chat_id,
-            "🧪 Тест напоминания",
-            [[button("Мало долгов", "reminders:test:low:0"), button("Много долгов", "reminders:test:high:0")],
-             [button("🔄 Другой текст", f"reminders:test:{scenario}:{next_variant}"),
-              button("‹ К настройкам", "reminders")]],
-            html_body=reminder_html(item, items, variant),
         )
 
     def send_due_reminders(self, now):
@@ -668,15 +642,8 @@ class Bot:
             return
         self.adding.pop(owner, None)
         if action == "reminders":
-            if parts == ["reminders", "test"]:
-                self.show_reminder_preview(chat_id, owner, 0)
-                return
-            if len(parts) == 3 and parts[1] == "test" and parts[2] in map(str, range(len(REMINDER_LINES))):
-                self.show_reminder_preview(chat_id, owner, int(parts[2]))
-                return
-            if (len(parts) == 4 and parts[1] == "test" and parts[2] in ("actual", "low", "high")
-                    and parts[3] in map(str, range(len(REMINDER_LINES)))):
-                self.show_reminder_preview(chat_id, owner, int(parts[3]), parts[2])
+            if len(parts) >= 2 and parts[1] == "test":
+                self.show_reminders(chat_id)
                 return
             if len(parts) == 2:
                 choice = parts[1]

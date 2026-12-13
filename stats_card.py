@@ -95,9 +95,25 @@ WARHAMMER = {
     "mechanicus": ("Адептус Механикус", "#ff8c76"),
     "necron": ("Некронский владыка", "#83e9ad"),
 }
-for key, (name, accent) in WARHAMMER.items():
-    THEMES[key] = CardTheme(name, "#151519", "#222126", "#47444a", "#fff4df",
-                            "#c4bdaf", accent, accent)
+ANIME = {
+    "makima": ("Макима", "#f6ca7a"),
+    "turbo_granny": ("Турбабабка", "#ff8c75"),
+    "gojo": ("Годжо Сатору", "#d2a8ff"),
+    "mei_mei": ("Мэй Мэй", "#9bdaf0"),
+    "toji": ("Тоджи", "#b6cadd"),
+}
+OTHER_CHARACTERS = {
+    "snow_cat": ("Кошак в снегу", "#c8e2eb"),
+    "sponge": ("Спанч Боб", "#ffe571"),
+}
+FULL_ART_THEMES = ANIME | OTHER_CHARACTERS
+BANNER_ASSETS = {}
+for folder, group in (("warhammer", WARHAMMER), ("new_themes", FULL_ART_THEMES)):
+    for key, (name, accent) in group.items():
+        THEMES[key] = CardTheme(name, "#151519", "#222126", "#47444a", "#fff4df",
+                                "#c4bdaf", accent, accent)
+        BANNER_ASSETS[key] = ART_DIRECTORY.parent / folder / f"{key}.jpg"
+BANNER_ASSETS["sponge"] = BANNER_ASSETS["sponge"].with_suffix(".png")
 
 THEME_GROUPS = {
     "warhammer": ("⚜️ Вархаммер", tuple(WARHAMMER)),
@@ -105,6 +121,8 @@ THEME_GROUPS = {
     "chapitos": ("🐶 Чапитосы", (
         "chapitos_imperator", "chapitos_zine", "chapitos_pixel", "chapitos_noir", "chapitos_samurai",
     )),
+    "anime": ("✨ Аниме", tuple(ANIME)),
+    "characters": ("🐱 Мульт", tuple(OTHER_CHARACTERS)),
 }
 CHAPITOS_LAYOUTS = {
     "chapitos_imperator": CardLayout(
@@ -250,23 +268,58 @@ def render_chapitos(layout, theme, total, done, visible, extra):
     return image.resize((WIDTH, round(image.height * WIDTH / ART_WIDTH)), Image.Resampling.LANCZOS)
 
 
-def render_warhammer(key, theme, total, done, visible, extra):
+@lru_cache(maxsize=12)
+def card_banner(key):
+    from PIL import Image, ImageFilter, ImageOps
+
+    art = card_art(BANNER_ASSETS[key])
+    if key not in FULL_ART_THEMES:
+        return ImageOps.fit(art, (WIDTH, 420), Image.Resampling.LANCZOS)
+
+    if key == "sponge":
+        # Carry the water and sand from the original's left edge behind the statistics.
+        background = art.crop((0, 0, art.width // 14, art.height))
+        background = background.resize((WIDTH, 620), Image.Resampling.BICUBIC)
+        background = background.filter(ImageFilter.GaussianBlur(20))
+        portrait = ImageOps.contain(art, (WIDTH, 620), Image.Resampling.LANCZOS)
+        edge = Image.new("L", (portrait.width, 1))
+        edge.putdata([min(255, 4 * x) for x in range(portrait.width)])
+        background.paste(portrait, (WIDTH - portrait.width, 0), edge.resize(portrait.size))
+        art = background
+    else:
+        art = ImageOps.fit(art, (WIDTH, 620), Image.Resampling.LANCZOS)
+    shade = Image.new("L", (WIDTH, 1))
+    shade.putdata([round(205 * max(0, 1 - x / 535) ** 0.65) for x in range(WIDTH)])
+    art.paste(THEMES[key].background, (0, 0, WIDTH, art.height), shade.resize(art.size))
+    return art
+
+
+def render_banner_card(key, theme, total, done, visible, extra):
     from PIL import Image, ImageDraw
 
-    banner = card_art(ART_DIRECTORY.parent / "warhammer" / f"{key}.jpg")
-    height = banner.height
+    banner = card_banner(key)
+    header_height = 420
+    height = header_height
     if visible:
         height += 69 + 66 * len(visible) + (45 if extra else 0)
     image = Image.new("RGB", (WIDTH, height), theme.background)
-    image.paste(banner)
+    image.paste(banner.crop((0, 0, WIDTH, header_height)))
+    if key in FULL_ART_THEMES and visible:
+        continuation = banner.crop((0, header_height, WIDTH, banner.height))
+        continuation = continuation.resize((WIDTH, height - header_height), Image.Resampling.BICUBIC)
+        backdrop = Image.new("RGB", continuation.size, theme.background)
+        image.paste(Image.blend(continuation, backdrop, 0.70), (0, header_height))
     draw = ImageDraw.Draw(image)
+
     # Stroke keeps the counters readable against illuminated parts of the artwork.
     def heading(x, y, value, size, color, style="sans"):
         draw.text((x, y), value, font=font(size, True, style), fill=color,
                   stroke_width=2, stroke_fill="#141319")
 
-    heading(26, 23, theme.label, 32, theme.accent, "serif")
-    heading(26, 74, "Счётчик долгов", 40, theme.text, "serif")
+    label_width = draw.textlength(theme.label, font=font(32, True, "serif"))
+    label_size = min(32, round(32 * 390 / label_width))
+    heading(26, 23, theme.label, label_size, theme.accent, "serif")
+    heading(26, 74, theme.labels.title, 40, theme.text, "serif")
     percent = round(done * 100 / total) if total else 0
     heading(26, 133, f"{percent}%", 68, theme.text)
     draw.rectangle((30, 238, 302, 245), fill=theme.line)
@@ -277,7 +330,7 @@ def render_warhammer(key, theme, total, done, visible, extra):
         heading(28, y, label, 25, theme.text)
         heading(182, y, str(number), 28, theme.accent)
 
-    y = banner.height
+    y = header_height
     if visible:
         draw.rectangle((0, y-3, WIDTH, y), fill=theme.accent)
         draw.text((28, y+10), theme.labels.debts, font=font(31, True, "serif"), fill=theme.text)
@@ -308,8 +361,8 @@ def render_card(items, theme_name=DEFAULT_THEME, *, image_format="PNG"):
     visible = debts[:MAX_DEBTS]
     extra = len(debts) - len(visible)
     output = BytesIO()
-    if theme_name in WARHAMMER:
-        render_warhammer(theme_name, theme, total, done, visible, extra).save(output, format=image_format, quality=88)
+    if theme_name in BANNER_ASSETS:
+        render_banner_card(theme_name, theme, total, done, visible, extra).save(output, format=image_format, quality=88)
         return output.getvalue()
     layout = CHAPITOS_LAYOUTS.get(theme_name)
     if layout:
