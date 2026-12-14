@@ -1,4 +1,5 @@
 import argparse
+import asyncio
 import getpass
 import os
 import re
@@ -55,7 +56,7 @@ def main():
     initialize(database)
     print("Запускаю Telegram-бота…", flush=True)
     try:
-        Bot(token, database).run()
+        asyncio.run(Bot(token, database).run())
     except KeyboardInterrupt:
         pass
 

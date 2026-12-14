@@ -1,1 +1,2 @@
 Pillow>=12
+aiogram>=3.26,<4
