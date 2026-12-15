@@ -174,7 +174,7 @@ def font(size, bold=False, style="sans"):
     raise OSError("No suitable Cyrillic font found")
 
 
-@lru_cache(maxsize=5)
+@lru_cache(maxsize=1)
 def card_art(filename):
     from PIL import Image
     with Image.open(ART_DIRECTORY / filename) as source:
@@ -268,7 +268,7 @@ def render_chapitos(layout, theme, total, done, visible, extra):
     return image.resize((WIDTH, round(image.height * WIDTH / ART_WIDTH)), Image.Resampling.LANCZOS)
 
 
-@lru_cache(maxsize=12)
+@lru_cache(maxsize=3)
 def card_banner(key):
     from PIL import Image, ImageFilter, ImageOps
 

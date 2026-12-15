@@ -6,7 +6,8 @@ import re
 import sys
 from pathlib import Path
 
-from bot import Bot
+import logging
+from time import perf_counter
 from storage import initialize
 
 
@@ -53,8 +54,12 @@ def main():
         parser.error("В TELEGRAM_BOT_TOKEN должен быть полный токен от BotFather.")
     default_db = ROOT / "subjects.sqlite3"
     database = str(Path(os.environ.get("DOLGI_DB", config.get("DOLGI_DB") or default_db)))
+    logging.basicConfig(format="%(asctime)s %(levelname)s %(message)s")
+    started = perf_counter()
+    print("Loading aiogram...", flush=True)
+    from bot import Bot
     initialize(database)
-    print("Запускаю Telegram-бота…", flush=True)
+    print(f"Connecting to Telegram... ({perf_counter() - started:.2f} s)", flush=True)
     try:
         asyncio.run(Bot(token, database).run())
     except KeyboardInterrupt:

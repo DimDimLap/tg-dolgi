@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import sqlite3
+from weakref import WeakValueDictionary
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -8,7 +9,7 @@ from html import escape
 from itertools import groupby
 
 from aiogram import Bot as TelegramBot, Dispatcher, F
-from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramNetworkError
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramNetworkError, TelegramRetryAfter, TelegramServerError
 from aiogram.types import BufferedInputFile, CallbackQuery, InputMediaPhoto, Message
 
 from stats_card import DEFAULT_THEME, THEMES, THEME_GROUPS, render_card
@@ -151,7 +152,9 @@ class Bot:
         self.telegram = TelegramBot(token)
         self.database = database
         self.adding = {}
-        self.menu_lock = asyncio.Lock()
+        self.chat_locks = WeakValueDictionary()
+        self.menu_locks = WeakValueDictionary()
+        self.render_lock = asyncio.Lock()
         self.menu_updates = {}
         self.menu_photos = {}
         self.tasks = set()
@@ -278,7 +281,8 @@ class Bot:
                 menu_missing = True
 
         try:
-            image = await asyncio.to_thread(render_card, items, theme, image_format="JPEG")
+            async with self.render_lock:
+                image = await asyncio.to_thread(render_card, items, theme, image_format="JPEG")
         except (ImportError, OSError):
             image = None
 
@@ -346,7 +350,7 @@ class Bot:
                 pass
 
     async def show_list(self, chat_id, items, page=0, *, at_bottom=False):
-        async with self.menu_lock:
+        async with self.menu_locks.setdefault(chat_id, asyncio.Lock()):
             pending = self.menu_updates.pop(chat_id, None)
             if pending:
                 pending.cancel()
@@ -362,7 +366,7 @@ class Bot:
 
     async def flush_menu_update(self, chat_id, owner, page, delay):
         await asyncio.sleep(delay)
-        async with self.menu_lock:
+        async with self.menu_locks.setdefault(chat_id, asyncio.Lock()):
             if self.menu_updates.get(chat_id) is not asyncio.current_task():
                 return
             self.menu_updates.pop(chat_id)
@@ -745,7 +749,7 @@ class Bot:
             await self.add_input(chat_id, owner, text)
         else:
             return
-        await self.delete_message(chat_id, message.message_id)
+        self.background(self.delete_message(chat_id, message.message_id))
 
     async def reminder_loop(self):
         while True:
@@ -760,24 +764,42 @@ class Bot:
         LOG.error("Не удалось обработать обновление Telegram.", exc_info=event.exception)
         return True
 
+    async def ordered(self, handler, event, data):
+        # Serialize input within a chat, without blocking other users on uploads.
+        message = event.message if isinstance(event, CallbackQuery) else event
+        if message is None:
+            return
+        async with self.chat_locks.setdefault(message.chat.id, asyncio.Lock()):
+            return await handler(event, data)
+
+    async def configure_menu(self):
+        try:
+            await self.setup()
+        except TelegramAPIError as exc:
+            LOG.warning("Menu setup skipped (%s). Polling continues.", type(exc).__name__)
+
     async def run(self):
         dispatcher = Dispatcher(disable_fsm=True)
+        dispatcher.message.middleware(self.ordered)
+        dispatcher.callback_query.middleware(self.ordered)
         dispatcher.message.register(self.handle_message, F.chat.type == "private")
         dispatcher.callback_query.register(self.handle_callback)
         dispatcher.errors.register(self.log_dispatch_error)
         async with self.telegram.context():
             while True:
                 try:
-                    await self.setup()
+                    await self.telegram.me()
                     print("Бот подключён к Telegram.", flush=True)
                     break
-                except TelegramNetworkError:
-                    LOG.warning("Не удалось подключиться к Telegram. Повтор через 10 секунд.")
-                    await asyncio.sleep(10)
+                except (TelegramNetworkError, TelegramServerError, TelegramRetryAfter) as exc:
+                    delay = getattr(exc, "retry_after", 5)
+                    LOG.warning("Telegram %s, retry in %s s", type(exc).__name__, delay)
+                    await asyncio.sleep(delay)
+            self.background(self.configure_menu())
             self.background(self.reminder_loop())
             try:
                 await dispatcher.start_polling(
-                    self.telegram, polling_timeout=25, handle_as_tasks=False, close_bot_session=False,
+                    self.telegram, polling_timeout=25, handle_as_tasks=True, tasks_concurrency_limit=8, close_bot_session=False,
                 )
             finally:
                 tasks = list(self.tasks)
